@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import type { JobStatus, TtsCatalogVoice, VoiceProvider } from "@/lib/69labs";
+import type { JobStatus, TtsCatalogVoice, VoiceClone, VoiceProvider } from "@/lib/69labs";
 import {
   EDGETTS_MODELS,
   ELEVENLABS_MODELS,
   MINIMAX_MODELS,
+  isVoiceCloneId,
 } from "@/lib/69labs";
 
 const TERMINAL: JobStatus[] = ["COMPLETED", "FAILED", "CANCELLED", "CENSORED"];
@@ -43,6 +44,12 @@ export default function Home() {
   const [voiceSearch, setVoiceSearch] = useState("");
   const [loadingVoices, setLoadingVoices] = useState(false);
 
+  const [showClones, setShowClones] = useState(false);
+  const [voiceClones, setVoiceClones] = useState<VoiceClone[]>([]);
+  const [loadingClones, setLoadingClones] = useState(false);
+
+  const usingVoiceClone = isVoiceCloneId(voiceId);
+
   const [jobId, setJobId] = useState<string | null>(null);
   const [status, setStatus] = useState<JobStatus | null>(null);
   const [queuePosition, setQueuePosition] = useState<number | null>(null);
@@ -52,20 +59,22 @@ export default function Home() {
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
 
   const models = useMemo(() => {
+    if (usingVoiceClone || provider === "minimax") return MINIMAX_MODELS;
     if (provider === "edgetts") return EDGETTS_MODELS;
-    if (provider === "minimax") return MINIMAX_MODELS;
     return ELEVENLABS_MODELS;
-  }, [provider]);
+  }, [provider, usingVoiceClone]);
 
   useEffect(() => {
-    if (provider === "minimax") {
-      setModelId(MINIMAX_MODELS[0].id);
+    if (usingVoiceClone || provider === "minimax") {
+      setModelId((current) =>
+        MINIMAX_MODELS.some((m) => m.id === current) ? current : MINIMAX_MODELS[0].id
+      );
     } else if (provider === "edgetts") {
       setModelId("edge-tts");
     } else {
       setModelId(ELEVENLABS_MODELS[0].id);
     }
-  }, [provider]);
+  }, [provider, usingVoiceClone]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -81,6 +90,22 @@ export default function Home() {
       localStorage.setItem("voiceId", voiceId.trim());
     }
   }, [voiceId]);
+
+  async function loadVoiceClones() {
+    setLoadingClones(true);
+    setError(null);
+    try {
+      const res = await fetch("/api/voice-clones");
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "Failed to load voice clones");
+      setVoiceClones(data.voiceClones ?? []);
+      setShowClones(true);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoadingClones(false);
+    }
+  }
 
   async function loadCatalogVoices(search?: string) {
     setLoadingVoices(true);
@@ -142,25 +167,38 @@ export default function Home() {
     setUserMessage(null);
     setGenerating(true);
 
-    const body: Record<string, unknown> = {
-      text: text.trim(),
-      voiceId: trimmedVoiceId,
-      voiceProvider: provider,
-      modelId,
-    };
-
-    if (provider === "elevenlabs" || provider === "edgetts") {
-      body.voiceSettings = { speed };
-    } else if (provider === "minimax") {
-      body.minimaxSettings = { speed };
-    }
+    const cloneModel = MINIMAX_MODELS.some((m) => m.id === modelId)
+      ? modelId
+      : MINIMAX_MODELS[0].id;
 
     try {
-      const res = await fetch("/api/tts/generate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      });
+      const res = await fetch(
+        usingVoiceClone ? "/api/voice-clones/generate" : "/api/tts/generate",
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(
+            usingVoiceClone
+              ? {
+                  voiceCloneId: trimmedVoiceId,
+                  text: text.trim(),
+                  model: cloneModel,
+                  speed,
+                }
+              : {
+                  text: text.trim(),
+                  voiceId: trimmedVoiceId,
+                  voiceProvider: provider,
+                  modelId,
+                  ...(provider === "elevenlabs" || provider === "edgetts"
+                    ? { voiceSettings: { speed } }
+                    : provider === "minimax"
+                      ? { minimaxSettings: { speed } }
+                      : {}),
+                }
+          ),
+        }
+      );
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || "Generation failed");
 
@@ -192,8 +230,52 @@ export default function Home() {
             autoComplete="off"
           />
           <div className="field-hint">
-            to find voice id, check useful links in the discord server it should be the id under the link
+            to find voice id, check useful links in the discord server it should be the id under the
+            link. Minimax clones look like a UUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx) — those
+            use the clone API automatically.
           </div>
+          {usingVoiceClone && (
+            <div className="clone-detected">Voice clone ID detected — using cloned voice generation.</div>
+          )}
+        </div>
+
+        <div className="catalog-section">
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={() => (showClones ? setShowClones(false) : loadVoiceClones())}
+            disabled={loadingClones}
+          >
+            {loadingClones ? "Loading…" : showClones ? "Hide my clones" : "Load my voice clones"}
+          </button>
+
+          {showClones && (
+            <div className="catalog-panel">
+              <div className="catalog-list">
+                {voiceClones.map((v) => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    className={`catalog-item${voiceId === v.id ? " selected" : ""}`}
+                    onClick={() => {
+                      setVoiceId(v.id);
+                      setShowClones(false);
+                    }}
+                    disabled={v.status !== "ready"}
+                  >
+                    <span className="catalog-item-name">
+                      {v.name}
+                      {v.status !== "ready" ? " (not ready)" : ""}
+                    </span>
+                    <code className="catalog-item-id">{v.id}</code>
+                  </button>
+                ))}
+                {voiceClones.length === 0 && !loadingClones && (
+                  <p className="catalog-empty">No voice clones on this API key yet.</p>
+                )}
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="row">

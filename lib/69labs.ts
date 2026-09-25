@@ -65,6 +65,39 @@ export type TtsCatalogVoicesResponse = {
   total_count: number;
 };
 
+export type VoiceClone = {
+  id: string;
+  name: string;
+  language: string | null;
+  gender: string | null;
+  previewUrl: string | null;
+  isGlobal: boolean;
+  status: "ready" | "not_ready";
+  createdAt: string;
+};
+
+export type VoiceCloneListResponse = {
+  voiceClones: VoiceClone[];
+};
+
+export type VoiceCloneTtsRequest = {
+  voiceCloneId: string;
+  text: string;
+  model?: string;
+  speed?: number;
+  pitch?: number;
+  volume?: number;
+  language_boost?: string;
+};
+
+const UUID_RE =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+/** Minimax / 69labs voice clones use UUID ids and require /voice-clones/generate */
+export function isVoiceCloneId(id: string): boolean {
+  return UUID_RE.test(id.trim());
+}
+
 export type ApiError = {
   error: string;
   code: string;
@@ -114,6 +147,19 @@ export async function createTtsJob(body: TtsGenerateRequest): Promise<JobCreated
     method: "POST",
     body: JSON.stringify(body),
   });
+}
+
+export async function createVoiceCloneTtsJob(
+  body: VoiceCloneTtsRequest
+): Promise<JobCreatedResponse> {
+  return labs69Fetch<JobCreatedResponse>("/voice-clones/generate", {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function listVoiceClones(): Promise<VoiceCloneListResponse> {
+  return labs69Fetch<VoiceCloneListResponse>("/voice-clones");
 }
 
 export async function getTtsStatus(jobId: string): Promise<TtsJobStatusResponse> {

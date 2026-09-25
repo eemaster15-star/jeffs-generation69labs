@@ -215,6 +215,16 @@ a {
   font-size: 0.75rem;
 }
 
+.clone-detected {
+  margin-top: 0.5rem;
+  padding: 0.55rem 0.75rem;
+  border-radius: 8px;
+  font-size: 0.85rem;
+  color: var(--accent);
+  background: var(--accent-dim);
+  border: 1px solid rgba(45, 212, 191, 0.25);
+}
+
 .catalog-section {
   margin-bottom: 1rem;
 }
