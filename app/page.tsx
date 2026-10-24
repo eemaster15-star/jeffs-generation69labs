@@ -6,8 +6,11 @@ import {
   EDGETTS_MODELS,
   ELEVENLABS_MODELS,
   MINIMAX_MODELS,
+  inferVoiceMode,
   isVoiceCloneId,
 } from "@/lib/69labs";
+
+const PLACEHOLDER_SCRIPT = "DELETE THIS TEXT, THIS IS WHERE YOU PLACE THE SCRIPT";
 
 const TERMINAL: JobStatus[] = ["COMPLETED", "FAILED", "CANCELLED", "CENSORED"];
 
@@ -16,6 +19,10 @@ const VOICE_ID_HINTS: Record<VoiceProvider, string> = {
   edgetts: "e.g. en-US-EmmaMultilingualNeural",
   minimax: "e.g. English_CalmWoman",
 };
+
+function normalizeVoiceId(value: string): string {
+  return value.trim();
+}
 
 function statusLabel(status: JobStatus): string {
   const labels: Record<JobStatus, string> = {
@@ -31,9 +38,7 @@ function statusLabel(status: JobStatus): string {
 }
 
 export default function Home() {
-  const [text, setText] = useState(
-    "DELETE THIS TEXT, THIS IS WHERE YOU PLACE THE SCRIPT"
-  );
+  const [text, setText] = useState("");
   const [provider, setProvider] = useState<VoiceProvider>("elevenlabs");
   const [voiceId, setVoiceId] = useState("");
   const [modelId, setModelId] = useState(ELEVENLABS_MODELS[0].id);
@@ -48,7 +53,10 @@ export default function Home() {
   const [voiceClones, setVoiceClones] = useState<VoiceClone[]>([]);
   const [loadingClones, setLoadingClones] = useState(false);
 
-  const usingVoiceClone = isVoiceCloneId(voiceId);
+  const voiceMode = inferVoiceMode(voiceId);
+  const usingVoiceClone = voiceMode === "clone" || isVoiceCloneId(voiceId);
+  const resolvedProvider: VoiceProvider =
+    voiceMode === "clone" || voiceMode == null ? provider : voiceMode;
 
   const [jobId, setJobId] = useState<string | null>(null);
   const [status, setStatus] = useState<JobStatus | null>(null);
@@ -59,30 +67,38 @@ export default function Home() {
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
 
   const models = useMemo(() => {
-    if (usingVoiceClone || provider === "minimax") return MINIMAX_MODELS;
-    if (provider === "edgetts") return EDGETTS_MODELS;
+    if (usingVoiceClone || resolvedProvider === "minimax") return MINIMAX_MODELS;
+    if (resolvedProvider === "edgetts") return EDGETTS_MODELS;
     return ELEVENLABS_MODELS;
-  }, [provider, usingVoiceClone]);
+  }, [resolvedProvider, usingVoiceClone]);
 
   useEffect(() => {
-    if (usingVoiceClone || provider === "minimax") {
+    if (voiceMode && voiceMode !== "clone" && voiceMode !== provider) {
+      setProvider(voiceMode);
+    }
+  }, [voiceMode, provider]);
+
+  useEffect(() => {
+    if (usingVoiceClone || resolvedProvider === "minimax") {
       setModelId((current) =>
         MINIMAX_MODELS.some((m) => m.id === current) ? current : MINIMAX_MODELS[0].id
       );
-    } else if (provider === "edgetts") {
+    } else if (resolvedProvider === "edgetts") {
       setModelId("edge-tts");
     } else {
-      setModelId(ELEVENLABS_MODELS[0].id);
+      setModelId((current) =>
+        ELEVENLABS_MODELS.some((m) => m.id === current) ? current : ELEVENLABS_MODELS[0].id
+      );
     }
-  }, [provider, usingVoiceClone]);
+  }, [resolvedProvider, usingVoiceClone]);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const fromUrl = params.get("voiceId");
-    if (fromUrl) setVoiceId(fromUrl);
+    if (fromUrl) setVoiceId(normalizeVoiceId(fromUrl));
 
     const saved = localStorage.getItem("voiceId");
-    if (!fromUrl && saved) setVoiceId(saved);
+    if (!fromUrl && saved) setVoiceId(normalizeVoiceId(saved));
   }, []);
 
   useEffect(() => {
@@ -126,12 +142,15 @@ export default function Home() {
   }
 
   useEffect(() => {
-    if (!jobId || !status || TERMINAL.includes(status)) return;
+    if (!jobId) return;
 
-    const timer = setInterval(async () => {
+    let cancelled = false;
+
+    async function poll(id: string) {
       try {
-        const res = await fetch(`/api/tts/status/${jobId}`);
+        const res = await fetch(`/api/tts/status/${id}`);
         const data = await res.json();
+        if (cancelled) return;
         if (!res.ok) throw new Error(data.error || "Status check failed");
 
         setStatus(data.status);
@@ -139,26 +158,43 @@ export default function Home() {
         setUserMessage(data.userMessage ?? null);
 
         if (data.status === "COMPLETED") {
-          setAudioUrl(`/api/tts/download/${jobId}`);
+          setAudioUrl(`/api/tts/download/${id}`);
           setGenerating(false);
         } else if (TERMINAL.includes(data.status)) {
           setGenerating(false);
         }
       } catch (e) {
+        if (cancelled) return;
         setError((e as Error).message);
         setGenerating(false);
       }
-    }, 3000);
+    }
 
-    return () => clearInterval(timer);
-  }, [jobId, status]);
+    void poll(jobId);
+    const timer = setInterval(() => void poll(jobId), 2500);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [jobId]);
 
   async function handleGenerate() {
-    const trimmedVoiceId = voiceId.trim();
+    const trimmedVoiceId = normalizeVoiceId(voiceId);
     if (!trimmedVoiceId) {
       setError("Voice ID is required.");
       return;
     }
+
+    const script = text.trim();
+    if (!script || script === PLACEHOLDER_SCRIPT) {
+      setError("Replace the script with the text you want spoken.");
+      return;
+    }
+
+    const mode = inferVoiceMode(trimmedVoiceId);
+    const isClone = mode === "clone";
+    const sendProvider: VoiceProvider =
+      mode === "clone" || mode == null ? provider : mode;
 
     setError(null);
     setAudioUrl(null);
@@ -170,29 +206,39 @@ export default function Home() {
     const cloneModel = MINIMAX_MODELS.some((m) => m.id === modelId)
       ? modelId
       : MINIMAX_MODELS[0].id;
+    const sendModel =
+      sendProvider === "edgetts"
+        ? "edge-tts"
+        : sendProvider === "minimax" || isClone
+          ? MINIMAX_MODELS.some((m) => m.id === modelId)
+            ? modelId
+            : MINIMAX_MODELS[0].id
+          : ELEVENLABS_MODELS.some((m) => m.id === modelId)
+            ? modelId
+            : ELEVENLABS_MODELS[0].id;
 
     try {
       const res = await fetch(
-        usingVoiceClone ? "/api/voice-clones/generate" : "/api/tts/generate",
+        isClone ? "/api/voice-clones/generate" : "/api/tts/generate",
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(
-            usingVoiceClone
+            isClone
               ? {
                   voiceCloneId: trimmedVoiceId,
-                  text: text.trim(),
+                  text: script,
                   model: cloneModel,
                   speed,
                 }
               : {
-                  text: text.trim(),
+                  text: script,
                   voiceId: trimmedVoiceId,
-                  voiceProvider: provider,
-                  modelId,
-                  ...(provider === "elevenlabs" || provider === "edgetts"
+                  voiceProvider: sendProvider,
+                  modelId: sendModel,
+                  ...(sendProvider === "elevenlabs" || sendProvider === "edgetts"
                     ? { voiceSettings: { speed } }
-                    : provider === "minimax"
+                    : sendProvider === "minimax"
                       ? { minimaxSettings: { speed } }
                       : {}),
                 }
@@ -224,8 +270,8 @@ export default function Home() {
             id="voiceId"
             type="text"
             value={voiceId}
-            onChange={(e) => setVoiceId(e.target.value)}
-            placeholder={VOICE_ID_HINTS[provider]}
+            onChange={(e) => setVoiceId(normalizeVoiceId(e.target.value))}
+            placeholder={VOICE_ID_HINTS[resolvedProvider]}
             spellCheck={false}
             autoComplete="off"
           />
@@ -363,7 +409,7 @@ export default function Home() {
             value={text}
             onChange={(e) => setText(e.target.value)}
             maxLength={500000}
-            placeholder="Enter the text you want spoken…"
+            placeholder={PLACEHOLDER_SCRIPT}
           />
           <div className="char-count">{text.length.toLocaleString()} / 500,000 chars</div>
         </div>
@@ -373,8 +419,8 @@ export default function Home() {
           <input
             id="speed"
             type="range"
-            min={provider === "minimax" ? 0.5 : 0.7}
-            max={provider === "minimax" ? 2 : 1.2}
+            min={resolvedProvider === "minimax" || usingVoiceClone ? 0.5 : 0.7}
+            max={resolvedProvider === "minimax" || usingVoiceClone ? 2 : 1.2}
             step={0.05}
             value={speed}
             onChange={(e) => setSpeed(Number(e.target.value))}

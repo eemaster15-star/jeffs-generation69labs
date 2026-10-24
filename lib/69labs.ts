@@ -93,9 +93,28 @@ export type VoiceCloneTtsRequest = {
 const UUID_RE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+const EDGETTS_ID_RE = /^[a-z]{2}-[A-Z]{2}-.+(Neural|MultilingualNeural)$/;
+const ELEVENLABS_ID_RE = /^[a-zA-Z0-9]{16,28}$/;
+
 /** Minimax / 69labs voice clones use UUID ids and require /voice-clones/generate */
 export function isVoiceCloneId(id: string): boolean {
   return UUID_RE.test(id.trim());
+}
+
+/**
+ * Guess the TTS mode from the voice ID so a leftover provider dropdown
+ * does not send an ElevenLabs id to Minimax (those jobs often sit in PENDING).
+ */
+export function inferVoiceMode(
+  id: string
+): "clone" | VoiceProvider | null {
+  const value = id.trim();
+  if (!value) return null;
+  if (UUID_RE.test(value)) return "clone";
+  if (EDGETTS_ID_RE.test(value)) return "edgetts";
+  if (ELEVENLABS_ID_RE.test(value) && !value.includes("_")) return "elevenlabs";
+  if (value.includes("_") || value.includes(" ")) return "minimax";
+  return null;
 }
 
 export type ApiError = {
@@ -203,6 +222,8 @@ export async function downloadTtsAudio(jobId: string): Promise<{ buffer: ArrayBu
 }
 
 export const ELEVENLABS_MODELS = [
+  { id: "eleven_v4", name: "ElevenLabs v4" },
+  { id: "eleven_v3", name: "ElevenLabs v3" },
   { id: "eleven_multilingual_v2", name: "Multilingual v2" },
   { id: "eleven_flash_v2_5", name: "Flash v2.5" },
   { id: "eleven_turbo_v2_5", name: "Turbo v2.5" },
